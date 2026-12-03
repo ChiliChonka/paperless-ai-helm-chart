@@ -99,8 +99,9 @@ class FixtureTest(unittest.TestCase):
             self.assertIn("valueFrom", self.env[name], name)
 
     def test_runs_unprivileged_read_only(self):
-        # Verified against paperless-ai 4.3.1 on Longhorn, also with a root-owned 3.x data/.env; 4.5.1 and 4.7.1
-        # with the same security context in Docker (upgrades 4.3.1 → 4.5.1 and 4.5.1 → 4.7.1, each on one volume).
+        # Verified against paperless-ai 4.3.1 on Longhorn, also with a root-owned 3.x data/.env; 4.5.1, 4.7.1 and
+        # 4.9.0 with the same security context in Docker (upgrades 4.3.1 → 4.5.1, 4.5.1 → 4.7.1 and 4.7.1 → 4.9.0,
+        # each on one volume; 4.9.0 also wrote a backup into data/backups/archive).
         self.assertEqual(self.pod["securityContext"]["runAsUser"], 1000)
         self.assertEqual(self.pod["securityContext"]["fsGroup"], 1000)
         self.assertTrue(self.main["securityContext"]["readOnlyRootFilesystem"])

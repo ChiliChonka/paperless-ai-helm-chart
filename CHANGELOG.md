@@ -4,6 +4,22 @@ One section per chart version, newest first. The section of a version becomes th
 GitHub release (`scripts/release-notes.sh`). `scripts/check.sh` fails when the version in
 `paperless-ai/Chart.yaml` has no section here – write it in the same PR that bumps the version.
 
+## 1.3.0
+
+paperless-ai **4.9.0** (from 4.7.1). `helm upgrade` is enough; migrations 21–27 run on the first start. Read
+README → *Upgrade* → *To chart 1.3.0*.
+
+- 4.8: profile pictures, sign-in for apps (one key per device), sync API, German user interface
+- 4.8.1: share links for documents of the built-in archive are **on by default** – switch them off with
+  `PAPERLESS_AI_SHARE_LINKS=false` in `envs` if you do not want them; folder view, PDF editing, notes, barcodes
+- 4.8.2–4.8.4: OCR with a vision model (Ollama or OpenAI-compatible), opt-in
+- 4.9: backup and restore of the whole instance (*Settings → Backup*, off until switched on); the default folder
+  `data/backups/archive` lies on the data volume – this chart has no extra volume for it yet.
+  `BACKUP_PASSWORD` and `RAG_EMBEDDING_API_KEY` need `valueFrom` (render-time validation)
+- Verified with the chart's security context (uid 1000, read-only root filesystem, `/tmp` as emptyDir):
+  4.7.1 started on an empty volume, then 4.9.0 on the same volume – migrations 21–27 applied, `/health` 200; a
+  backup from the command line was written into `data/backups/archive`
+
 ## 1.2.0
 
 paperless-ai **4.7.1** (from 4.5.1). `helm upgrade` is enough; migrations 19–20 run on the first start. Read
