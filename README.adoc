@@ -178,6 +178,23 @@ that case start with an empty volume and replace the Paperless token and AI keys
 
 `helm upgrade` is enough; the volume claim template no longer changes between chart versions.
 
+==== To chart 1.3.0 (paperless-ai 4.9)
+
+Migrations 21–27 run on the first start. From the upstream release notes (4.8.0 to 4.9.0):
+
+- 4.8.1: share links (documents of the built-in archive for people without an account) are on by default. Switch
+  them off under _Settings → Archive_ or with `PAPERLESS_AI_SHARE_LINKS=false` in `envs`.
+- 4.8.1: the barcode variables of Paperless-ngx (`PAPERLESS_CONSUMER_*BARCODE*`) are read. Remove them from `envs`
+  if you copied them from Paperless-ngx and do not want barcodes.
+- 4.9: backup and restore (_Settings → Backup_, see the
+  https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/backup.md[upstream guide]). Scheduled backups stay
+  off until switched on. The default folder `data/backups/archive` is on the data volume, so a backup does not
+  survive the loss of that volume; this chart has no extra volume for `BACKUP_DIR` yet – keep volume snapshots or
+  copy the backups elsewhere. Set `BACKUP_PASSWORD` through `envs` with `valueFrom` (a plain value is rejected at
+  render time).
+- 4.9: own embedding server for _Ask your archive_ (`RAG_EMBEDDING_BASE_URL`, `RAG_EMBEDDING_API_KEY`, the key
+  again with `valueFrom`).
+
 ==== To chart 1.2.0 (paperless-ai 4.7)
 
 Migrations 19–20 run on the first start. From the upstream release notes (4.5.2 to 4.7.1):
@@ -235,6 +252,9 @@ git tag -a chart-<version> -m "Chart <version>" && git push origin chart-<versio
 [cols="1,1"]
 |===
 |Helm Chart Version | paperless-ai App Version
+
+|1.3.0
+|4.9.0
 
 |1.2.0
 |4.7.1
