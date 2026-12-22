@@ -4,6 +4,26 @@ One section per chart version, newest first. The section of a version becomes th
 GitHub release (`scripts/release-notes.sh`). `scripts/check.sh` fails when the version in
 `paperless-ai/Chart.yaml` has no section here – write it in the same PR that bumps the version.
 
+## 1.4.0
+
+paperless-ai **4.12.0** (from 4.9.0). `helm upgrade` is enough; migrations 28–31 run on the first start. Read
+README → *Upgrade* → *To chart 1.4.0*. **Security update**: 4.10.0 tightens access checks after a responsible report
+(viewers could edit documents, API keys could create labels without the permission, mail credentials could be sent
+to another server).
+
+- 4.9.3: the first administrator can come from the environment (`PAPERLESS_AI_ADMIN_USERNAME`,
+  `PAPERLESS_AI_ADMIN_PASSWORD` – the password with `valueFrom`); new navigation and settings
+- 4.9.4: OCR without the AI analysis, less OCR memory
+- 4.10: filters on top, tile sizes, app sign-in with single sign-on; the backup page warns when the backup folder
+  lies on the data volume – with this chart it does (see README)
+- 4.11: backups kept per day, week, month and year (`BACKUP_KEEP_DAILY`/`_WEEKLY`/`_MONTHLY`/`_YEARLY`)
+- 4.12: workflows on a canvas with HTTP requests and code steps, only administrators build workflows, HTTP requests
+  of workflows reach only the internet by default (`PAPERLESS_AI_WORKFLOW_HTTP_ACCESS`); separate AI provider for
+  *Ask your archive* (`RAG_CHAT_*`)
+- Verified with the chart's security context (uid 1000, read-only root filesystem, `/tmp` as emptyDir): 4.9.0
+  started on an empty volume (migrations up to 27), then 4.12.0 on the same volume – migrations 28–31 applied,
+  `/health` 200, no permission errors in the log
+
 ## 1.3.0
 
 paperless-ai **4.9.0** (from 4.7.1). `helm upgrade` is enough; migrations 21–27 run on the first start. Read
