@@ -11,17 +11,35 @@ ACCESS
 {{- end }}
 
 FIRST START
-- Complete the setup wizard in the web interface: account, Paperless connection, AI provider.
-- Until the first account exists the wizard is open to EVERYONE who can reach it. Do not expose
-  the instance to the internet before the setup is done.
+{{- if .Values.admin.username }}
+- The administrator "{{ .Values.admin.username }}" is created at the first start with the password from
+  the Secret {{ .Values.admin.existingSecret }}. Sign in and finish the setup in the web interface
+  (archive, AI provider) – unless all of it is set by environment variables, in which case the
+  defaults apply, including automatic processing of ALL documents.
+{{- else }}
+- Complete the setup wizard in the web interface: account, archive (Paperless-ngx or the built-in
+  archive), AI provider. Until the first account exists the wizard is open to EVERYONE who can
+  reach it – do not expose the instance before the setup is done, or set admin.username and
+  admin.existingSecret to create the administrator at the start.
+- If credentials are already set (Paperless token, AI key, OIDC client secret), the wizard asks for
+  a setup code. It is in the log and in data/setup-code:
+    kubectl -n {{ .Release.Namespace }} logs statefulset/{{ include "paperless-ai.fullname" . }} | grep "asks for this code"
+{{- end }}
 - Settings set through values/environment variables are shown locked in the web interface.
+{{- if .Values.persistence.backups.enabled }}
+- Backups (Settings -> Backup) go to /backups, a volume of their own
+  ({{ .Values.persistence.backups.existingClaim | default (printf "%s-backups" (include "paperless-ai.fullname" .)) }}).
+{{- end }}
 
 PAPERLESS-NGX
 {{- if .Values.paperless.url }}
 - paperless-ai connects to {{ .Values.paperless.url }}
 {{- else }}
-- No paperless.url set: enter the Paperless address in the setup wizard.
+- No paperless.url set: choose the archive in the setup wizard (Paperless-ngx or built-in).
 {{- end }}
+- Instant processing: a Paperless-ngx workflow (Document Added -> Webhook) to
+  http://{{ include "paperless-ai.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/api/webhook/document
+  with the header x-api-key: <API key from Settings -> API & webhooks>
 - Paperless-ngx >= 3.5 only accepts the host of its PAPERLESS_URL and localhost. If paperless-ai
   uses another host name (e.g. the internal Service), add it to PAPERLESS_ALLOWED_HOSTS of
   Paperless-ngx – otherwise the connection test fails with "Bad Request (400)".

@@ -4,6 +4,26 @@ One section per chart version, newest first. The section of a version becomes th
 GitHub release (`scripts/release-notes.sh`). `scripts/check.sh` fails when the version in
 `paperless-ai/Chart.yaml` has no section here – write it in the same PR that bumps the version.
 
+## 1.5.0
+
+paperless-ai **4.12.0** (unchanged). Brings the chart up to what paperless-ai 4.x can do; nothing changes for existing
+installations until you use the new options. Read README → *Upgrade* → *To chart 1.5.0*.
+
+- `admin.*`: the first administrator from a Secret, mounted as a file (`PAPERLESS_AI_ADMIN_PASSWORD_FILE`), instead
+  of a setup wizard that is open to everyone until the first account exists
+- `persistence.backups`: backups on a volume of their own (`/backups`, `BACKUP_DIR`), an existing claim or one the
+  chart creates and keeps on `helm uninstall`; the backup page stops warning about the data volume
+- `extraVolumes`, `extraVolumeMounts`: watch folders and export folders of the built-in archive; mounts below
+  `/app/data` or over `/tmp` are rejected
+- OIDC: `publicClient` (no client secret, PKCE), `adminGroups`, `syncGroups`, `providerLogout`, `appRedirectUris`
+- NOTES and README: built-in archive (Paperless-ngx is optional), setup code, webhook for instant processing, upload
+  size behind ingress-nginx, memory for OCR and LibreOffice, downloads at runtime; links to the upstream
+  documentation fixed
+- Verified with paperless-ai 4.12.0 on Kubernetes (Longhorn, uid 1000, read-only root filesystem): the
+  administrator was created from the Secret (file `root:1000`, `0440`), the login worked, a backup was written to
+  the backup volume and reported as separate (without it: on the data volume), `helm test` passed; `helm upgrade`
+  from chart 1.4.0 with the new options went through
+
 ## 1.4.0
 
 paperless-ai **4.12.0** (from 4.9.0). `helm upgrade` is enough; migrations 28–31 run on the first start. Read

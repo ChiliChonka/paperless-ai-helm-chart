@@ -1,7 +1,9 @@
 = paperless-ai Helm Chart
 
 Helm chart to deploy **https://github.com/clusterzx/paperless-ai[paperless-ai]** 4.x on Kubernetes: automatic
-classification, tagging, OCR and a RAG chat for https://github.com/paperless-ngx/paperless-ngx[Paperless-ngx].
+classification, tagging, OCR and a RAG chat for https://github.com/paperless-ngx/paperless-ngx[Paperless-ngx] – or on
+its own with the https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/built-in-archive.md[built-in archive] (documents, watch folders, e-mail intake, an API for
+Paperless-ngx apps).
 
 > **Important:** paperless-ai is not a stateless 12-factor app. It is configured in a web wizard and keeps
 its state locally (`config.json`, SQLite, search index, models) in `/app/data`. This chart is designed
@@ -20,9 +22,11 @@ stops before the new one starts).
 `helm uninstall`. Use block storage: SQLite needs working file locks, never NFS.
 
 === Setup wizard is open until the first account exists
-On the first start the setup wizard creates the account and connects Paperless and the AI provider. Until
+On the first start the setup wizard creates the account and connects the archive and the AI provider. Until
 then **everyone who can reach the instance can run it** – don't expose it to the internet before the setup
-is done.
+is done, or let the chart create the administrator at the start (<<first-administrator,`admin.*`>>). When
+credentials are already set (Paperless token, AI key, OIDC client secret), the wizard first asks for a setup
+code from the log (see <<first-administrator>>).
 
 === Environment variables lock settings
 Every setting given as an environment variable (through `paperless.*`, `oidc.*`, `envs`) overrides the
@@ -31,8 +35,12 @@ stored value and is shown locked in the web interface. The defaults pin nothing.
 == Requirements
 
 - Kubernetes v1.25+, Helm v3.8+
-- A default StorageClass (or `persistence.data.storageClassName`)
-- Paperless-ngx 2.x or 3.x, reachable from the pod – in the same cluster or anywhere else
+- A default StorageClass (or `persistence.data.storageClassName`), block storage for the data volume
+- Optional: Paperless-ngx 2.x or 3.x, reachable from the pod – in the same cluster or anywhere else. Without it,
+  choose the built-in archive in the setup wizard.
+- Internet access from the pod on first use: the OCR and embedding models (Hugging Face) and, for Office
+  documents, LibreOffice (npm registry) are downloaded into `/app/data` once. Behind a NetworkPolicy or offline
+  see <<downloads>>.
 
 == Install
 
@@ -45,7 +53,40 @@ helm install paperless-ai oci://ghcr.io/chilichonka/charts/paperless-ai \
 All options with comments: `helm show values oci://ghcr.io/chilichonka/charts/paperless-ai`.
 **Never put tokens or keys in values** – the chart only references existing Secrets.
 
-=== Connect Paperless-ngx
+[[first-administrator]]
+=== First administrator
+
+Let the chart create the administrator at the first start instead of the setup wizard (paperless-ai ≥ 4.9.3). The
+password (at least 8 characters) comes from a Secret and is mounted as a file (`PAPERLESS_AI_ADMIN_PASSWORD_FILE`,
+readable only through the pod's `fsGroup`):
+
+[source,shell]
+----
+kubectl -n paperless-ai create secret generic paperless-ai-admin --from-file=password=./admin-password.txt
+----
+
+[source,yaml]
+----
+admin:
+  username: admin
+  existingSecret: paperless-ai-admin   # key: password
+----
+
+The account is created only while there is none; afterwards the values are ignored (changing the Secret does not
+change the password). Sign in with it and finish the setup in the web interface. If archive, AI provider and the
+Paperless connection are **all** set by environment variables, there is no wizard at all and paperless-ai's
+defaults apply, including **automatic processing of all documents** – limit it with
+`DISABLE_AUTOMATIC_PROCESSING=yes` or `PROCESS_PREDEFINED_DOCUMENTS=yes` with `TAGS` in `envs`
+(https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/installation.md#without-the-setup-wizard[upstream]).
+
+Without `admin.*`, but with credentials already set, the wizard asks for a **setup code**:
+
+[source,shell]
+----
+kubectl -n paperless-ai logs statefulset/paperless-ai | grep "asks for this code"
+----
+
+=== Connect Paperless-ngx (optional)
 
 Create a dedicated user in Paperless-ngx (view + change documents, tags, correspondents, document types,
 custom fields), take its API token and store it in a Secret:
@@ -65,7 +106,13 @@ paperless:
   existingSecret: paperless-ai-paperless
 ----
 
-Leave `paperless.*` empty to enter the connection in the setup wizard instead.
+Leave `paperless.*` empty to enter the connection in the setup wizard instead, or to use the built-in archive.
+
+**Instant processing:** without it, new documents wait for the scheduled scan. Add a workflow in Paperless-ngx
+(trigger _Document Added_, action _Webhook_) to the Service, e.g.
+`http://paperless-ai.paperless-ai.svc.cluster.local:3000/api/webhook/document`, with the parameter `url` =
+`{{ doc_url }}` and the header `x-api-key` (key from _Settings → API & webhooks_);
+https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/installation.md#instant-processing-with-a-paperless-ngx-workflow[details upstream].
 
 [IMPORTANT]
 ====
@@ -101,7 +148,7 @@ envFrom:
   - secretRef: {name: paperless-ai-ai-keys}
 ----
 
-All variables: https://github.com/clusterzx/paperless-ai#%EF%B8%8F-configuration[paperless-ai configuration].
+All variables: https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/configuration.md[paperless-ai configuration].
 Variables ending in `_KEY`, `_SECRET`, `_TOKEN` or `_PASSWORD` are rejected in `envs` unless they use
 `valueFrom`.
 
@@ -128,12 +175,93 @@ oidc:                                          # optional, e.g. Keycloak
 ----
 
 With the ingress enabled the chart sets `TRUST_PROXY=1` (client IP for the login rate limit, secure cookies);
-override it with `trustProxy`. Redirect URI at the provider: `<publicUrl>/api/auth/oidc/callback`.
+override it with `trustProxy`.
+
+**Upload size:** documents go up to `PAPERLESS_AI_MAX_UPLOAD_MB` (default 200), a backup to restore up to 1 GB.
+ingress-nginx accepts 1 MB by default:
+
+[source,yaml]
+----
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "1g"
+----
+
+Streamed chat answers need no annotation: paperless-ai sends `X-Accel-Buffering: no`. The MCP server (`/mcp`) and
+the API for Paperless-ngx apps (`/ngx`) are on the same host and port.
+
+**Single sign-on**, register at the provider:
+
+- redirect URI `<publicUrl>/api/auth/oidc/callback`, post-logout redirect URI `<publicUrl>/login`
+- a confidential client with `oidc.existingSecret`, or a client without a secret (PKCE only) with
+  `oidc.publicClient: true`
+- `oidc.adminGroups`: members of these groups are administrators, everyone else members (set at every sign-in);
+  `oidc.syncGroups`, `oidc.providerLogout`: left to paperless-ai (both on) unless set
+- `oidc.appRedirectUris`: native apps that may sign in with SSO, e.g. `paperlessai://auth`
+  (https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/single-sign-on.md#apps[upstream])
+
+=== Backups
+
+_Settings → Backup_ writes backups to `data/backups/archive` on the data volume – lost together with it, and the
+backup page warns about that. Give them a volume of their own:
+
+[source,yaml]
+----
+persistence:
+  backups:
+    enabled: true
+    # an existing claim, also NFS or SMB (no SQLite there) …
+    existingClaim: nas-backups
+    # … or let the chart create <release>-backups (kept on helm uninstall)
+    # size: 20Gi
+    # storageClassName: longhorn
+----
+
+The chart mounts it at `/backups` and sets `BACKUP_DIR=/backups` (locked in the web interface). The backup page then
+reports the folder as separate. https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/backup.md[Upstream guide].
+
+=== Built-in archive: watch folders and more volumes
+
+The built-in archive keeps the documents in `data/library` on the data volume – size `persistence.data.size` for
+them. Watch folders (a scanner share) and export folders must lie outside `/app/data`; mount them with
+`extraVolumes`/`extraVolumeMounts`:
+
+[source,yaml]
+----
+extraVolumes:
+  - name: scans
+    persistentVolumeClaim: {claimName: scanner-share}   # e.g. an NFS share of the scanner
+extraVolumeMounts:
+  - {name: scans, mountPath: /scans}
+----
+
+Then set `/scans` as the watch folder in _Settings → Archive_ (or `PAPERLESS_AI_CONSUME_DIR=/scans` in `envs`). The
+pod runs as uid/gid 1000: the share has to be readable and writable for it (processed files are moved).
+
+=== Memory
+
+The default limit of 2Gi fits the local embeddings (about 0.5 GB while indexing) and OCR with _Balanced_ (about
+1 GB per document). Raise `resources.limits.memory` for
+
+- OCR with _Accurate_ (about 3 GB) or PP-OCRv6 _medium_ (about 1.3 GB),
+- Office documents in the built-in archive: LibreOffice takes 1–1.3 GB while loaded.
+
+Above the limit Kubernetes ends the OCR worker; the document fails with _OCR worker exited unexpectedly (SIGKILL)_.
+
+[[downloads]]
+=== Downloads at runtime
+
+Nothing is downloaded at install time. On first use paperless-ai fetches into `/app/data`: the embedding model
+(~120 MB) and OCR models from Hugging Face, and LibreOffice (~80 MB from the npm registry) when Office documents are
+switched on. With an egress NetworkPolicy allow HTTPS to those, or set `HF_ENDPOINT` to a Hugging Face mirror and
+`PAPERLESS_AI_OFFICE_URL` to a mirror of the converter package (its SHA-512 is checked all the same).
 
 === GPU for OCR
 
-`image.variant: cuda` uses the `-cuda` image (amd64, CUDA 13, driver ≥ 580). Request the GPU yourself, e.g.
-`resources.limits."nvidia.com/gpu": 1`, and set `runtimeClassName` if your cluster needs one.
+`image.variant: cuda` uses the `-cuda` image (amd64, CUDA 13, driver ≥ 580, compute capability 7.5 or newer). Request
+the GPU yourself, e.g. `resources.limits."nvidia.com/gpu": 1`, and set `runtimeClassName` if your cluster needs one.
+The CUDA image is based on Ubuntu instead of the Node.js image; with the chart's uid 1000 and read-only root
+filesystem it has not been tested on a GPU yet – feedback welcome.
 
 === Security defaults
 
@@ -170,13 +298,25 @@ no longer used).
 ====
 If your 3.x instance was reachable from the internet without an additional login in front of it, it may
 have been taken over through the 3.x setup wizard. Read the
-https://github.com/clusterzx/paperless-ai#upgrading-from-3x[upstream upgrade notes] before migrating: in
+https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/upgrading.md#upgrading-from-3x[upstream upgrade notes] before migrating: in
 that case start with an empty volume and replace the Paperless token and AI keys.
 ====
 
 === Between 1.x versions
 
 `helm upgrade` is enough; the volume claim template no longer changes between chart versions.
+
+==== To chart 1.5.0 (paperless-ai 4.12, unchanged)
+
+No change to existing installations: every new option is off by default, the volume claim template stays the
+same (the backup volume is a claim of its own).
+
+- `admin.*`: first administrator from a Secret instead of the setup wizard (<<first-administrator>>).
+- `persistence.backups`: backups on a volume of their own (<<_backups,Backups>>).
+- `extraVolumes`/`extraVolumeMounts`: watch folders and export folders of the built-in archive.
+- `oidc.publicClient`, `oidc.adminGroups`, `oidc.syncGroups`, `oidc.providerLogout`, `oidc.appRedirectUris`.
+- If you set `BACKUP_DIR` or `PAPERLESS_AI_ADMIN_*` in `envs` yourself, the chart now refuses them together with
+  `persistence.backups` or `admin.*`.
 
 ==== To chart 1.4.0 (paperless-ai 4.12)
 
@@ -186,9 +326,9 @@ release notes (4.9.1 to 4.12.0):
 - 4.9.3: `PAPERLESS_AI_ADMIN_USERNAME` with `PAPERLESS_AI_ADMIN_PASSWORD` creates the first administrator at the
   start, as long as there is no account yet. Set the password through `envs` with `valueFrom` (a plain value is
   rejected at render time). Bookmarks to `/prompts`, `/logs` or old settings tabs lead to the new places.
-- 4.10: the backup page warns when the backup folder lies on the data volume. With this chart it does
+- 4.10: the backup page warns when the backup folder lies on the data volume. With chart 1.4.0 it does
   (`data/backups/archive`, see _To chart 1.3.0_): the warning is expected. Download backups from that page or keep
-  volume snapshots.
+  volume snapshots; since chart 1.5.0 use `persistence.backups`.
 - 4.11: backups can be kept per period (`BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`, `BACKUP_KEEP_MONTHLY`,
   `BACKUP_KEEP_YEARLY`); nothing changes until you set them.
 - 4.12: only administrators build and change workflows; library workflows built by owners keep running. HTTP
@@ -209,9 +349,9 @@ Migrations 21–27 run on the first start. From the upstream release notes (4.8.
 - 4.9: backup and restore (_Settings → Backup_, see the
   https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/backup.md[upstream guide]). Scheduled backups stay
   off until switched on. The default folder `data/backups/archive` is on the data volume, so a backup does not
-  survive the loss of that volume; this chart has no extra volume for `BACKUP_DIR` yet – keep volume snapshots or
-  copy the backups elsewhere. Set `BACKUP_PASSWORD` through `envs` with `valueFrom` (a plain value is rejected at
-  render time).
+  survive the loss of that volume; chart 1.3.0 had no extra volume for `BACKUP_DIR` (since 1.5.0:
+  `persistence.backups`) – keep volume snapshots or copy the backups elsewhere. Set `BACKUP_PASSWORD` through
+  `envs` with `valueFrom` (a plain value is rejected at render time).
 - 4.9: own embedding server for _Ask your archive_ (`RAG_EMBEDDING_BASE_URL`, `RAG_EMBEDDING_API_KEY`, the key
   again with `valueFrom`).
 
@@ -244,7 +384,7 @@ https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/upgrading.md#to-4
   acts as administrator only with the _Administration_ permission.
 - The built-in archive (paperless-ai without Paperless-ngx) is optional – existing installations stay in
   companion mode. It stores files in `data/library` on the same volume, so size `persistence.data.size`
-  accordingly. Watch folders must not be inside `/app/data`; this chart has no extra volumes for them yet.
+  accordingly. Watch folders must not be inside `/app/data`; since chart 1.5.0 mount them with `extraVolumes`.
 
 == Development
 
@@ -272,6 +412,9 @@ git tag -a chart-<version> -m "Chart <version>" && git push origin chart-<versio
 [cols="1,1"]
 |===
 |Helm Chart Version | paperless-ai App Version
+
+|1.5.0
+|4.12.0
 
 |1.4.0
 |4.12.0
