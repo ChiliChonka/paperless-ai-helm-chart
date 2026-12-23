@@ -85,10 +85,53 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(self.env["OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"],
                          {"name": "example-paperless-ai-oidc", "key": "client-secret"})
         self.assertEqual(self.env["OIDC_ALLOWED_GROUPS"]["value"], "paperless,admins")
+        self.assertEqual(self.env["OIDC_ADMIN_GROUPS"]["value"], "admins")
+        self.assertEqual(self.env["OIDC_APP_REDIRECT_URIS"]["value"], "paperlessai://auth")
+        # Unset in the fixture: left to paperless-ai, not pinned.
+        self.assertNotIn("OIDC_SYNC_GROUPS", self.env)
+        self.assertNotIn("OIDC_PROVIDER_LOGOUT", self.env)
         self.assertEqual(self.env["PASSWORD_LOGIN"]["value"], "false")
         self.assertEqual(self.env["PAPERLESS_AI_URL"]["value"], "https://paperless-ai.example.com")
         # Ingress enabled: one trusted proxy hop.
         self.assertEqual(self.env["TRUST_PROXY"]["value"], "1")
+
+    def test_admin_password_from_secret_file(self):
+        # Verified with paperless-ai 4.12.0 in Docker: file root:1000 with 0440, read-only, uid 1000 –
+        # the account was created, the login worked.
+        self.assertEqual(self.env["PAPERLESS_AI_ADMIN_USERNAME"]["value"], "admin")
+        self.assertEqual(self.env["PAPERLESS_AI_ADMIN_PASSWORD_FILE"]["value"],
+                         "/run/secrets/paperless-ai-admin/password")
+        self.assertNotIn("PAPERLESS_AI_ADMIN_PASSWORD", self.env)
+        mount = [m for m in self.main["volumeMounts"] if m["name"] == "admin-password"][0]
+        self.assertEqual((mount["mountPath"], mount["readOnly"]), ("/run/secrets/paperless-ai-admin", True))
+        secret = [v for v in self.pod["volumes"] if v["name"] == "admin-password"][0]["secret"]
+        self.assertEqual(secret["secretName"], "example-paperless-ai-admin")
+        # uid 1000 does not own Secret files: readable through the fsGroup, by nobody else.
+        self.assertEqual(secret["defaultMode"], 0o440)
+        self.assertEqual(secret["items"], [{"key": "password", "path": "password"}])
+
+    def test_backups_on_own_claim(self):
+        # Verified with paperless-ai 4.12.0 in Docker: /backups on a volume of its own reports the location
+        # "separate", without it "data" (the warning of the backup page).
+        self.assertEqual(self.env["BACKUP_DIR"]["value"], "/backups")
+        mounts = {m["mountPath"]: m["name"] for m in self.main["volumeMounts"]}
+        self.assertEqual(mounts["/backups"], "backups")
+        volume = [v for v in self.pod["volumes"] if v["name"] == "backups"][0]
+        self.assertEqual(volume["persistentVolumeClaim"]["claimName"], "paperless-ai-backups")
+        pvc = find(self.docs, "PersistentVolumeClaim")
+        self.assertEqual(len(pvc), 1)
+        self.assertEqual(pvc[0]["metadata"]["name"], "paperless-ai-backups")
+        self.assertEqual(pvc[0]["metadata"]["annotations"]["helm.sh/resource-policy"], "keep")
+        self.assertEqual(pvc[0]["spec"]["storageClassName"], "example-nfs")
+        self.assertEqual(pvc[0]["spec"]["resources"]["requests"]["storage"], "20Gi")
+        # Not a second claim template: that would block `helm upgrade` of existing installations.
+        self.assertEqual([t["metadata"]["name"] for t in self.sts["volumeClaimTemplates"]], ["data"])
+
+    def test_extra_volumes(self):
+        mounts = {m["mountPath"]: m["name"] for m in self.main["volumeMounts"]}
+        self.assertEqual(mounts["/scans"], "scans")
+        scans = [v for v in self.pod["volumes"] if v["name"] == "scans"][0]
+        self.assertEqual(scans["persistentVolumeClaim"]["claimName"], "example-scanner-share")
 
     def test_no_secret_values_rendered(self):
         self.assertEqual(find(self.docs, "Secret"), [])
@@ -127,9 +170,49 @@ class DefaultsTest(unittest.TestCase):
         self.assertEqual(set(self.env), {"PAPERLESS_AI_PORT", "PAPERLESS_AI_DATA_DIR"})
         self.assertNotIn("TRUST_PROXY", self.env)
 
+    def test_no_extra_objects_by_default(self):
+        self.assertEqual(find(self.docs, "PersistentVolumeClaim"), [])
+        mounts = {m["mountPath"] for m in self.main["volumeMounts"]}
+        self.assertEqual(mounts, {"/app/data", "/tmp"})
+
     def test_cuda_variant(self):
         main = sts_of(docs_of(render("--set", "image.variant=cuda", "--set", "image.tag=4.3.1", fixture=None)))
         self.assertEqual(main["template"]["spec"]["containers"][0]["image"], "clusterzx/paperless-ai:4.3.1-cuda")
+
+
+class OptionsTest(unittest.TestCase):
+    def env(self, *args):
+        sts = sts_of(docs_of(render(*args, fixture=None)))
+        return env_of(sts["template"]["spec"]["containers"][0]), sts
+
+    def test_oidc_public_client_without_secret(self):
+        env, _ = self.env("--set", "oidc.enabled=true", "--set", "oidc.issuer=https://sso.example.com",
+                          "--set", "publicUrl=https://pai.example.com", "--set", "oidc.publicClient=true")
+        self.assertEqual(env["OIDC_CLIENT_ID"]["value"], "paperless-ai")
+        self.assertNotIn("OIDC_CLIENT_SECRET", env)
+
+    def test_oidc_switches_set_explicitly(self):
+        env, _ = self.env("--set", "oidc.enabled=true", "--set", "oidc.issuer=https://sso.example.com",
+                          "--set", "publicUrl=https://pai.example.com", "--set", "oidc.existingSecret=x",
+                          "--set", "oidc.syncGroups=false", "--set", "oidc.providerLogout=false")
+        self.assertEqual(env["OIDC_SYNC_GROUPS"]["value"], "false")
+        self.assertEqual(env["OIDC_PROVIDER_LOGOUT"]["value"], "false")
+
+    def test_backups_on_existing_claim(self):
+        result = render("--set", "persistence.backups.enabled=true",
+                        "--set", "persistence.backups.existingClaim=nas-backups", fixture=None)
+        docs = docs_of(result)
+        self.assertEqual(find(docs, "PersistentVolumeClaim"), [])
+        volume = [v for v in sts_of(docs)["template"]["spec"]["volumes"] if v["name"] == "backups"][0]
+        self.assertEqual(volume["persistentVolumeClaim"]["claimName"], "nas-backups")
+
+    def test_own_backup_share_through_extra_volumes(self):
+        # /backups is free while persistence.backups is off.
+        env, sts = self.env("--set", "extraVolumes[0].name=b", "--set", "extraVolumes[0].emptyDir.medium=",
+                            "--set", "extraVolumeMounts[0].name=b", "--set", "extraVolumeMounts[0].mountPath=/backups")
+        mounts = {m["mountPath"] for m in sts["template"]["spec"]["containers"][0]["volumeMounts"]}
+        self.assertIn("/backups", mounts)
+        self.assertNotIn("BACKUP_DIR", env)
 
 
 class VolumeClaimTemplateTest(unittest.TestCase):
@@ -182,6 +265,39 @@ class ValidationTest(unittest.TestCase):
         self.assertFails("publicUrl is required",
                          "--set", "oidc.enabled=true", "--set", "oidc.issuer=https://sso.example.com",
                          "--set", "oidc.existingSecret=x")
+
+    def test_oidc_client_kind(self):
+        base = ["--set", "oidc.enabled=true", "--set", "oidc.issuer=https://sso.example.com",
+                "--set", "publicUrl=https://pai.example.com"]
+        self.assertFails("a client without a secret needs oidc.publicClient", *base)
+        self.assertFails("set either existingSecret (confidential client) or publicClient",
+                         *base, "--set", "oidc.existingSecret=x", "--set", "oidc.publicClient=true")
+
+    def test_admin_requirements(self):
+        self.assertFails("admin.existingSecret is required with admin.username", "--set", "admin.username=admin")
+        self.assertFails("admin.username is required with admin.existingSecret", "--set", "admin.existingSecret=x")
+        for name in ("PAPERLESS_AI_ADMIN_USERNAME", "PAPERLESS_AI_ADMIN_PASSWORD_FILE"):
+            self.assertFails(f"envs {name}: the chart sets it from admin.*",
+                             "--set", "admin.username=admin", "--set", "admin.existingSecret=x",
+                             "--set", f"envs[0].name={name}", "--set", "envs[0].value=/x")
+
+    def test_backup_dir_owned_by_chart(self):
+        self.assertFails("envs BACKUP_DIR: persistence.backups sets it",
+                         "--set", "persistence.backups.enabled=true",
+                         "--set", "envs[0].name=BACKUP_DIR", "--set", "envs[0].value=/elsewhere")
+
+    def test_extra_mounts_keep_out_of_chart_paths(self):
+        for path in ("/app/data", "/app/data/scans", "/app/data/", "/tmp"):
+            self.assertFails(f"extraVolumeMounts {path}: /app/data and /tmp belong to the chart",
+                             "--set", "extraVolumes[0].name=v", "--set", "extraVolumeMounts[0].name=v",
+                             "--set", f"extraVolumeMounts[0].mountPath={path}")
+        self.assertFails("extraVolumeMounts /backups: persistence.backups mounts it already",
+                         "--set", "persistence.backups.enabled=true", "--set", "extraVolumes[0].name=v",
+                         "--set", "extraVolumeMounts[0].name=v", "--set", "extraVolumeMounts[0].mountPath=/backups")
+        self.assertFails("admin.* mounts the password there",
+                         "--set", "admin.username=admin", "--set", "admin.existingSecret=x",
+                         "--set", "extraVolumes[0].name=v", "--set", "extraVolumeMounts[0].name=v",
+                         "--set", "extraVolumeMounts[0].mountPath=/run/secrets/paperless-ai-admin")
 
     def test_variant_and_ca(self):
         self.assertFails("image.variant must be cpu or cuda", "--set", "image.variant=rocm")

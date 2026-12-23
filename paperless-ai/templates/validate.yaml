@@ -5,8 +5,42 @@
 {{- $o := .Values.oidc }}
 {{- if $o.enabled }}
 {{- $_ := required "oidc.issuer is required with oidc.enabled" $o.issuer }}
-{{- $_ := required "oidc.existingSecret is required with oidc.enabled (client secret, never in values)" $o.existingSecret }}
+{{- if and $o.publicClient $o.existingSecret }}
+{{- fail "oidc: set either existingSecret (confidential client) or publicClient, not both" }}
+{{- end }}
+{{- if not $o.publicClient }}
+{{- $_ := required "oidc.existingSecret is required with oidc.enabled (client secret, never in values); a client without a secret needs oidc.publicClient: true" $o.existingSecret }}
+{{- end }}
 {{- $_ := required "publicUrl is required with oidc.enabled (redirect URI <publicUrl>/api/auth/oidc/callback)" .Values.publicUrl }}
+{{- end }}
+{{- $a := .Values.admin }}
+{{- if and $a.username (not $a.existingSecret) }}
+{{- fail "admin.existingSecret is required with admin.username (the password, never in values)" }}
+{{- end }}
+{{- if and $a.existingSecret (not $a.username) }}
+{{- fail "admin.username is required with admin.existingSecret" }}
+{{- end }}
+{{- range .Values.envs }}
+{{- if and $a.username (has .name (list "PAPERLESS_AI_ADMIN_USERNAME" "PAPERLESS_AI_ADMIN_PASSWORD" "PAPERLESS_AI_ADMIN_PASSWORD_FILE")) }}
+{{- fail (printf "envs %s: the chart sets it from admin.*; remove it from envs" .name) }}
+{{- end }}
+{{- if and $.Values.persistence.backups.enabled (eq .name "BACKUP_DIR") }}
+{{- fail "envs BACKUP_DIR: persistence.backups sets it to /backups; remove it from envs" }}
+{{- end }}
+{{- end }}
+{{- /* Watch folders must lie outside the data directory; nothing may hide the chart's own mounts.
+  /backups is free while persistence.backups is off (e.g. a share mounted through extraVolumes). */}}
+{{- range .Values.extraVolumeMounts }}
+{{- $m := trimSuffix "/" .mountPath }}
+{{- if or (eq $m "/app/data") (hasPrefix "/app/data/" $m) (eq $m "/tmp") }}
+{{- fail (printf "extraVolumeMounts %s: /app/data and /tmp belong to the chart; watch folders must lie outside the data directory" .mountPath) }}
+{{- end }}
+{{- if and $.Values.persistence.backups.enabled (eq $m "/backups") }}
+{{- fail "extraVolumeMounts /backups: persistence.backups mounts it already" }}
+{{- end }}
+{{- if and $a.username (hasPrefix "/run/secrets/paperless-ai-admin" $m) }}
+{{- fail (printf "extraVolumeMounts %s: admin.* mounts the password there" .mountPath) }}
+{{- end }}
 {{- end }}
 {{- if and .Values.extraCaCerts.configMap .Values.extraCaCerts.secret }}
 {{- fail "extraCaCerts: set either configMap or secret, not both" }}

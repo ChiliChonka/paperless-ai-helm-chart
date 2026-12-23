@@ -5,11 +5,16 @@ paperless:
   publicUrl: https://paperless.example.com
   existingSecret: example-paperless-token
 publicUrl: https://paperless-ai.example.com
+admin:
+  username: admin
+  existingSecret: example-paperless-ai-admin
 oidc:
   enabled: true
   issuer: https://sso.example.com/realms/example
   existingSecret: example-paperless-ai-oidc
   allowedGroups: [paperless, admins]
+  adminGroups: [admins]
+  appRedirectUris: ["paperlessai://auth"]
   passwordLogin: false
 envs:
   - {name: AI_PROVIDER, value: ollama}
@@ -37,3 +42,12 @@ ingress:
 persistence:
   data:
     storageClassName: example-block
+  backups:
+    enabled: true
+    storageClassName: example-nfs
+    size: 20Gi
+extraVolumes:
+  - name: scans
+    persistentVolumeClaim: {claimName: example-scanner-share}
+extraVolumeMounts:
+  - {name: scans, mountPath: /scans}

@@ -1,0 +1,25 @@
+{{- /*
+  Backups on a volume of their own. A standalone claim, not a second volume claim template: the
+  templates of an existing StatefulSet cannot change, adding one would block `helm upgrade`.
+  Kept on `helm uninstall`, like the data volume.
+*/ -}}
+{{- $b := .Values.persistence.backups }}
+{{- if and $b.enabled (not $b.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "paperless-ai.fullname" . }}-backups
+  labels:
+    {{- include "paperless-ai.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - {{ $b.accessMode | default "ReadWriteOnce" }}
+  {{- if $b.storageClassName }}
+  storageClassName: {{ $b.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $b.size | default "5Gi" }}
+{{- end }}

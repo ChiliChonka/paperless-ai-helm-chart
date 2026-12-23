@@ -1,5 +1,7 @@
 # paperless-ai 4.x: one Node.js process, state in /app/data (config.json, SQLite, models).
-# Everything can be configured in the web interface (setup wizard on the first start).
+# It works next to Paperless-ngx or on its own (built-in archive). Everything can be configured in
+# the web interface (setup wizard on the first start).
+# All variables: https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/configuration.md
 # Every setting given here as an environment variable OVERRIDES the stored value and is shown
 # LOCKED in the web interface – set only what you want to pin.
 # Never put tokens, API keys or client secrets in values: reference existing Secrets.
@@ -21,8 +23,9 @@ fullnameOverride: ""
 podAnnotations: {}
 podLabels: {}
 
-# Connection to Paperless-ngx. Paperless does not have to run in this cluster: use any address
-# the pod can reach (in-cluster Service, LAN address, public HTTPS URL).
+# Connection to Paperless-ngx – leave empty for the built-in archive or to enter it in the setup
+# wizard. Paperless does not have to run in this cluster: use any address the pod can reach
+# (in-cluster Service, LAN address, public HTTPS URL).
 paperless:
   # Address paperless-ai uses for API calls, with or without /api, e.g.
   #   http://paperless-ngx.paperless-ngx.svc.cluster.local:8000   (same cluster)
@@ -42,12 +45,24 @@ paperless:
 # Needed for the single sign-on redirect URI; otherwise optional.
 publicUrl: ""
 
+# First administrator without the setup wizard (paperless-ai >= 4.9.3): created at the start while
+# there is no account yet, ignored afterwards. Closes the window in which the wizard is open to
+# everyone who can reach the instance. The password (at least 8 characters) comes from an existing
+# Secret, mounted as a file (PAPERLESS_AI_ADMIN_PASSWORD_FILE). Sign in and finish the wizard –
+# unless archive, AI provider and Paperless connection are all set by environment variables, in
+# which case the defaults apply, including automatic processing of ALL documents.
+admin:
+  username: ""
+  existingSecret: ""
+  passwordKey: password
+
 # Reverse proxy hops in front of the pod (client IP for the login rate limit, secure cookies).
 # Empty: "1" when ingress.enabled, otherwise off.
 trustProxy: ""
 
 # Single sign-on with OpenID Connect (Keycloak, Authentik, Authelia …).
-# Redirect URI to register at the provider: <publicUrl>/api/auth/oidc/callback
+# Register at the provider: redirect URI <publicUrl>/api/auth/oidc/callback,
+# post-logout redirect URI <publicUrl>/login.
 oidc:
   enabled: false
   # e.g. https://sso.example.com/realms/example
@@ -56,6 +71,9 @@ oidc:
   # Existing Secret with the client secret (confidential client).
   existingSecret: ""
   secretKey: client-secret
+  # Client without a secret (PKCE only). Set it explicitly: a forgotten existingSecret should not
+  # turn a confidential client into a public one.
+  publicClient: false
   # Optional; empty = default of paperless-ai.
   scopes: ""
   buttonLabel: ""
@@ -67,12 +85,22 @@ oidc:
   autoCreate: true
   # Keep the password login next to SSO.
   passwordLogin: true
+  # Members of these groups are administrators, everyone else members – set at every sign-in.
+  # Empty = roles are managed in paperless-ai.
+  adminGroups: []
+  # Unset (~) = default of paperless-ai (both on): take over the provider's groups; sign out at the
+  # provider too.
+  syncGroups: ~
+  providerLogout: ~
+  # Native apps that may sign in with SSO, e.g. paperlessai://auth (empty = none).
+  appRedirectUris: []
 
 # Additional environment variables (list of EnvVar), e.g. to pin the AI provider:
 #   - {name: AI_PROVIDER, value: ollama}
 #   - {name: OLLAMA_API_URL, value: "http://ollama.ollama.svc.cluster.local:11434"}
 #   - {name: OLLAMA_MODEL, value: "qwen3:8b"}
-# All variables: https://github.com/clusterzx/paperless-ai#%EF%B8%8F-configuration
+#   - {name: TZ, value: Europe/Berlin}   # schedules, dates, logs; default UTC
+# All variables: https://github.com/clusterzx/paperless-ai/blob/main/docs/guide/configuration.md
 # Names ending in _KEY, _SECRET, _TOKEN or _PASSWORD (API keys, JWT_SECRET …) must use
 # valueFrom (a Secret).
 envs: []
@@ -99,6 +127,10 @@ service:
 ingress:
   enabled: false
   className: ""
+  # Uploads go up to PAPERLESS_AI_MAX_UPLOAD_MB (default 200), a backup to restore up to 1 GB.
+  # ingress-nginx accepts 1 MB by default, e.g.:
+  #   nginx.ingress.kubernetes.io/proxy-body-size: "1g"
+  # Streamed chat answers need no annotation (paperless-ai sends X-Accel-Buffering: no).
   annotations: {}
   hosts:
     - host: paperless-ai.example.com
@@ -110,7 +142,9 @@ ingress:
   #    hosts:
   #      - paperless-ai.example.com
 
-# Local embeddings take about 0.5 GB while indexing, OCR more (released when idle).
+# Local embeddings take about 0.5 GB while indexing. OCR per document: about 1 GB (Balanced),
+# 3 GB (Accurate), 1.3 GB (PP-OCRv6 medium); LibreOffice for Office documents 1–1.3 GB while
+# loaded. Above the limit the OCR worker is killed ("OCR worker exited unexpectedly (SIGKILL)").
 resources:
   requests:
     cpu: 100m
@@ -158,10 +192,33 @@ tolerations: []
 affinity: {}
 
 # /app/data: config.json, paperless-ai.db, search index, downloaded models (~120 MB embedding
-# model, OCR models). Block storage: SQLite needs working file locks, never NFS.
+# model, OCR models), and with the built-in archive the documents themselves (data/library).
+# Block storage: SQLite needs working file locks, never NFS.
 # The claim survives `helm uninstall` (volume claim template of the StatefulSet).
 persistence:
   data:
     size: 5Gi
     accessMode: ReadWriteOnce
     storageClassName: ""
+  # Backups (Settings -> Backup) on a volume of their own, mounted at /backups with
+  # BACKUP_DIR=/backups: they survive the loss of the data volume, and the backup page stops
+  # warning. Without it they go to data/backups/archive on the data volume.
+  # existingClaim: any claim, also NFS or SMB (no SQLite there); otherwise the chart creates
+  # <fullname>-backups, kept on `helm uninstall` (helm.sh/resource-policy: keep).
+  backups:
+    enabled: false
+    existingClaim: ""
+    size: 5Gi
+    accessMode: ReadWriteOnce
+    storageClassName: ""
+
+# More volumes, e.g. a watch folder of the built-in archive (set it as /scans in Settings ->
+# Archive, or PAPERLESS_AI_CONSUME_DIR) or an export folder (PAPERLESS_AI_EXPORT_DIR):
+#   extraVolumes:
+#     - name: scans
+#       persistentVolumeClaim: {claimName: scanner-share}
+#   extraVolumeMounts:
+#     - {name: scans, mountPath: /scans}
+# Not below /app/data: watch folders must lie outside the data directory.
+extraVolumes: []
+extraVolumeMounts: []

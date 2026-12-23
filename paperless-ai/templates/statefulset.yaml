@@ -7,6 +7,8 @@
 {{- $o := .Values.oidc }}
 {{- $p := .Values.paperless }}
 {{- $ca := .Values.extraCaCerts }}
+{{- $admin := .Values.admin }}
+{{- $backups := .Values.persistence.backups }}
 {{- $trustProxy := .Values.trustProxy | default (ternary "1" "" .Values.ingress.enabled) }}
 apiVersion: apps/v1
 kind: StatefulSet
@@ -76,13 +78,19 @@ spec:
               valueFrom:
                 secretKeyRef: {name: {{ . | quote }}, key: {{ $p.tokenKey | quote }}}
             {{- end }}
+            {{- with $admin.username }}
+            - {name: PAPERLESS_AI_ADMIN_USERNAME, value: {{ . | quote }}}
+            - {name: PAPERLESS_AI_ADMIN_PASSWORD_FILE, value: {{ printf "/run/secrets/paperless-ai-admin/%s" $admin.passwordKey | quote }}}
+            {{- end }}
             {{- if $o.enabled }}
             - {name: OIDC_ENABLED, value: "true"}
             - {name: OIDC_ISSUER, value: {{ $o.issuer | quote }}}
             - {name: OIDC_CLIENT_ID, value: {{ $o.clientId | quote }}}
+            {{- if not $o.publicClient }}
             - name: OIDC_CLIENT_SECRET
               valueFrom:
                 secretKeyRef: {name: {{ $o.existingSecret | quote }}, key: {{ $o.secretKey | quote }}}
+            {{- end }}
             {{- with $o.scopes }}
             - {name: OIDC_SCOPES, value: {{ . | quote }}}
             {{- end }}
@@ -98,8 +106,23 @@ spec:
             {{- with $o.allowedGroups }}
             - {name: OIDC_ALLOWED_GROUPS, value: {{ join "," . | quote }}}
             {{- end }}
+            {{- with $o.adminGroups }}
+            - {name: OIDC_ADMIN_GROUPS, value: {{ join "," . | quote }}}
+            {{- end }}
+            {{- if not (kindIs "invalid" $o.syncGroups) }}
+            - {name: OIDC_SYNC_GROUPS, value: {{ $o.syncGroups | quote }}}
+            {{- end }}
+            {{- if not (kindIs "invalid" $o.providerLogout) }}
+            - {name: OIDC_PROVIDER_LOGOUT, value: {{ $o.providerLogout | quote }}}
+            {{- end }}
+            {{- with $o.appRedirectUris }}
+            - {name: OIDC_APP_REDIRECT_URIS, value: {{ join "," . | quote }}}
+            {{- end }}
             - {name: OIDC_AUTO_CREATE, value: {{ $o.autoCreate | quote }}}
             - {name: PASSWORD_LOGIN, value: {{ $o.passwordLogin | quote }}}
+            {{- end }}
+            {{- if $backups.enabled }}
+            - {name: BACKUP_DIR, value: /backups}
             {{- end }}
             {{- if or $ca.configMap $ca.secret }}
             - {name: NODE_EXTRA_CA_CERTS, value: {{ printf "/etc/paperless-ai/ca/%s" $ca.key | quote }}}
@@ -142,6 +165,18 @@ spec:
               mountPath: /etc/paperless-ai/ca
               readOnly: true
             {{- end }}
+            {{- if $admin.username }}
+            - name: admin-password
+              mountPath: /run/secrets/paperless-ai-admin
+              readOnly: true
+            {{- end }}
+            {{- if $backups.enabled }}
+            - name: backups
+              mountPath: /backups
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -155,6 +190,22 @@ spec:
           secret:
             secretName: {{ $ca.secret | quote }}
             items: [{key: {{ $ca.key | quote }}, path: {{ $ca.key | quote }}}]
+        {{- end }}
+        {{- if $admin.username }}
+        # Readable by the pod's fsGroup only (uid 1000 is not the owner of Secret files).
+        - name: admin-password
+          secret:
+            secretName: {{ $admin.existingSecret | quote }}
+            defaultMode: 0440
+            items: [{key: {{ $admin.passwordKey | quote }}, path: {{ $admin.passwordKey | quote }}}]
+        {{- end }}
+        {{- if $backups.enabled }}
+        - name: backups
+          persistentVolumeClaim:
+            claimName: {{ $backups.existingClaim | default (printf "%s-backups" (include "paperless-ai.fullname" .)) | quote }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
