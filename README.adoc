@@ -438,8 +438,12 @@ git tag -a chart-<version> -m "Chart <version>" && git push origin chart-<versio
 |3.0.9
 |===
 
-== Contributing
+== Feedback and contributing
 
-Contributions are welcome! Please review `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md` before opening issues or pull requests.
+Any feedback is welcome: whether the chart works for you, something in this README is unclear, a default
+does not fit your cluster, or you simply run it and want to say so. I would be glad to hear from you, just
+open an https://github.com/ChiliChonka/paperless-ai-helm-chart/issues[issue].
+
+Contributions are welcome as well! Please review `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md` before opening issues or pull requests.
 
 The project license is available in `LICENSE` at the repository root.
